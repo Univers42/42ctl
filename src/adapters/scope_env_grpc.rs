@@ -53,15 +53,16 @@ impl Session {
             .version)
     }
 
-    /// Fetch one env-secret version (`0` ⇒ latest) → `(envelope, author_pubkey)`, or `None`
-    /// when the path holds no such version (server `NotFound`).
+    /// Fetch one env-secret version (`0` ⇒ latest) → `(envelope, author_pubkey, version)`, or
+    /// `None` when the path holds no such version (server `NotFound`). The version is carried
+    /// out so the caller can check it against the envelope's signed revision.
     pub async fn get_env_secret(
         &mut self,
         scope_id: &str,
         epoch: u32,
         path: &str,
         version: u64,
-    ) -> anyhow::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    ) -> anyhow::Result<Option<(Vec<u8>, Vec<u8>, u64)>> {
         let mut request = Request::new(GetEnvSecretRequest {
             scope_id: scope_id.to_string(),
             epoch,
@@ -72,7 +73,7 @@ impl Session {
         match self.client.get_env_secret(request).await {
             Ok(resp) => {
                 let r = resp.into_inner();
-                Ok(Some((r.envelope, r.author_pubkey)))
+                Ok(Some((r.envelope, r.author_pubkey, r.version)))
             }
             Err(status) if status.code() == Code::NotFound => Ok(None),
             Err(status) => Err(status.into()),

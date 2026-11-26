@@ -16,8 +16,6 @@
 //! zero-knowledge set/fetch path — the server never sees a plaintext value.
 
 use crate::adapters::api::Session;
-use tonic::Request;
-use vault42_proto::vault::v1::LsRequest;
 use zeroize::Zeroizing;
 
 /// Split a dotenv line into `KEY=VALUE`, ignoring blanks, comments, and malformed lines.
@@ -59,29 +57,21 @@ impl Session {
     }
 
     /// List the caller's secrets under `prefix`, decrypt each, and print `KEY=value`.
+    ///
+    /// The key comes from the sealed **label**, not from the server's path — the path is an
+    /// opaque handle now, and printing its tail would emit a UUID where a variable name goes.
     pub async fn cmd_export(&mut self, prefix: &str) -> anyhow::Result<()> {
-        for path in self.list_paths(prefix).await? {
-            let key = path.rsplit('/').next().unwrap_or(&path).to_string();
-            let plaintext = self.fetch_plaintext(&path).await?;
+        for row in self.labelled(prefix).await? {
+            let key = row
+                .label
+                .rsplit('/')
+                .next()
+                .unwrap_or(&row.label)
+                .to_string();
+            let plaintext = self.fetch_plaintext(&row.label).await?;
             let value = String::from_utf8_lossy(&plaintext);
             println!("{key}={value}");
         }
         Ok(())
-    }
-
-    /// The caller's secret paths under `prefix` (owner-scoped by the server), without 42ctl's
-    /// own records: a push's stored files and manifests are not `KEY=value` secrets, and
-    /// exporting them wrote whole multi-line files into what should be a dotenv.
-    async fn list_paths(&mut self, prefix: &str) -> anyhow::Result<Vec<String>> {
-        let mut request = Request::new(LsRequest {
-            prefix: prefix.to_string(),
-        });
-        self.authorize(&mut request, "/vault.v1.Vault/Ls")?;
-        let secrets = self.client.ls(request).await?.into_inner().secrets;
-        Ok(secrets
-            .into_iter()
-            .map(|secret| secret.path)
-            .filter(|path| !super::manage::is_own_record(path))
-            .collect())
     }
 }

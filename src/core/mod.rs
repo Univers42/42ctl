@@ -18,6 +18,7 @@ pub mod chunk;
 pub mod manifest;
 pub mod materialize;
 pub mod merge;
+pub mod nameindex;
 pub mod project;
 pub mod projpath;
 pub mod syncstate;

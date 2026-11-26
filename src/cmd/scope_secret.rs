@@ -15,6 +15,11 @@
 //! and pushes the opaque envelope with optimistic concurrency. `get` recovers the env scope
 //! SECRET from the caller's own wrap and decrypts the fetched envelope locally with it.
 //! Zero-knowledge throughout: the server stores only the scope-sealed blob and never a DEK.
+//!
+//! The variable's **name** is not the store's key either. It is stored under an opaque handle
+//! (`__42ctl/e/<uuidv5 of scope:path>`), so `env_secrets.path` holds no `DATABASE_URL`. There is
+//! no `env secret ls` to label, so no index is needed: `get` derives the handle from the name.
+//! A name written by an older client is still readable once, with a note saying so.
 
 use crate::adapters::api::Session;
 use crate::adapters::compose::{self, ScopeSeal};
@@ -24,23 +29,26 @@ use crate::adapters::{decrypt, derive};
 use crate::cmd::scope::Ctx;
 use crate::cmd::scope_recover::recover_scope_secret;
 use crate::cmd::vault::read_input;
+use crate::core::nameindex::env_handle;
 use crate::ui;
 use vault42_core::ReadScope;
 
-/// Seal stdin to the env's scope public key at `path` and store it at the next version. The
-/// scope is the sole recipient, so the caller seals without holding the scope secret.
+/// Seal stdin to the env's scope public key at `path`'s handle and store it at the next
+/// version. The scope is the sole recipient, so the caller seals without holding the scope
+/// secret.
 pub async fn set_env(session: &mut Session, ctx: &Ctx, path: &str) -> anyhow::Result<()> {
     let scope_id = crypto::scope_id(&ctx.project, &ctx.env_name)?;
     let epoch = ctx.scope_epoch.max(1);
     let owner = hex::encode(scope_id);
     let scope_pub = scope_public(ctx)?;
     let plaintext = read_input(None)?;
-    let current = head_version(session, &owner, epoch, path).await?;
+    let wire = env_handle(&owner, path);
+    let current = head_version(session, &owner, epoch, &wire).await?;
     let envelope = compose::scope_envelope(
         &session.identity,
         &ScopeSeal {
             owner: &owner,
-            vault_path: path,
+            vault_path: &wire,
             project_id: &owner,
             scope_pub,
             rev: current + 1,
@@ -51,7 +59,7 @@ pub async fn set_env(session: &mut Session, ctx: &Ctx, path: &str) -> anyhow::Re
         .put_env_secret(EnvSecretPut {
             scope_id: &owner,
             epoch,
-            path,
+            path: &wire,
             envelope,
             expected_prev_rev: current,
         })
@@ -68,16 +76,30 @@ pub async fn get_env(session: &mut Session, ctx: &Ctx, path: &str) -> anyhow::Re
     let owner = hex::encode(scope_id);
     let secret =
         recover_scope_secret(session, scope_id, epoch, ctx.scope_pubkey.as_deref()).await?;
-    let (envelope, author) = session
-        .get_env_secret(&owner, epoch, path, 0)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("no env secret '{path}' for this env"))?;
-    let expected = derive::secret_id(&owner, path);
+    let wire = env_handle(&owner, path);
+    let (source, fetched) = match session.get_env_secret(&owner, epoch, &wire, 0).await? {
+        Some(fetched) => (wire.as_str(), fetched),
+        None => {
+            let fetched = session
+                .get_env_secret(&owner, epoch, path, 0)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("no env secret '{path}' for this env"))?;
+            eprintln!(
+                "note: {path} was stored by an older client under its plaintext name, which the \
+                 server can see. Re-run `42ctl env secret set <path>` to move it to an opaque \
+                 handle."
+            );
+            (path, fetched)
+        }
+    };
+    let (envelope, author, version) = fetched;
+    let expected = derive::secret_id(&owner, source);
     let scope = ReadScope {
         secret_id: &expected,
         min_rev: 0,
     };
-    let plaintext = decrypt::open_env_envelope(&secret, &envelope, &author, scope)?;
+    let plaintext =
+        decrypt::open_env_envelope_at_version(&secret, &envelope, &author, scope, version)?;
     use std::io::Write;
     std::io::stdout().write_all(&plaintext)?;
     Ok(())

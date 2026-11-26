@@ -21,6 +21,11 @@ use zeroize::Zeroizing;
 
 /// Verify authorship and decrypt `resp` for `identity`, binding the read to
 /// `expected_secret_id` and `min_rev` (anti-substitution / anti-rollback).
+///
+/// The transport's `version` is cross-checked against the revision inside the signed
+/// envelope, so a server cannot label a stale envelope as current. That check lives here
+/// rather than in `vault42-core` only because this crate pins a released core revision;
+/// newer cores export the same rule as `open_at_version`.
 pub fn open_envelope(
     identity: &Identity,
     resp: &GetResponse,
@@ -29,11 +34,28 @@ pub fn open_envelope(
 ) -> anyhow::Result<Zeroizing<Vec<u8>>> {
     let env = Envelope::from_bytes(&resp.envelope)?;
     let author = author_key(&resp.author_pubkey, &env)?;
+    require_labelled_revision(&env, resp.version)?;
     let scope = ReadScope {
         secret_id: expected_secret_id,
         min_rev,
     };
     Ok(open(&env, identity.encryption_secret(), &author, &scope)?)
+}
+
+/// Refuse a response whose transport-level `version` disagrees with the revision the
+/// envelope is signed at.
+///
+/// The envelope's `rev` is inside the AAD the author signed; the response's `version` is
+/// the server's own word. Making them agree is what stops a server from serving an old
+/// envelope under a newer number, and it is checked before any decryption.
+fn require_labelled_revision(env: &Envelope, server_version: u64) -> anyhow::Result<()> {
+    if env.metadata.rev != server_version {
+        anyhow::bail!(
+            "the server labelled this revision {server_version} but the envelope is signed as rev {} — refusing it",
+            env.metadata.rev
+        );
+    }
+    Ok(())
 }
 
 /// Open an env-secret envelope with the recovered SCOPE secret (not the caller's key) —
@@ -47,6 +69,25 @@ pub fn open_env_envelope(
 ) -> anyhow::Result<Zeroizing<Vec<u8>>> {
     let env = Envelope::from_bytes(envelope)?;
     let author = author_key(author_pubkey, &env)?;
+    let recipient = RecipientSecretKey::from(**scope_secret);
+    Ok(open(&env, &recipient, &author, &scope)?)
+}
+
+/// The same open, plus the label check, for a response that carried a server `version`.
+///
+/// Used wherever an env secret comes back through the gRPC surface. Object-store chunks
+/// (`open_env_envelope`) are named by a keyed digest of their plaintext rather than
+/// versioned, so there is no label to compare there.
+pub fn open_env_envelope_at_version(
+    scope_secret: &Zeroizing<[u8; 32]>,
+    envelope: &[u8],
+    author_pubkey: &[u8],
+    scope: ReadScope,
+    server_version: u64,
+) -> anyhow::Result<Zeroizing<Vec<u8>>> {
+    let env = Envelope::from_bytes(envelope)?;
+    let author = author_key(author_pubkey, &env)?;
+    require_labelled_revision(&env, server_version)?;
     let recipient = RecipientSecretKey::from(**scope_secret);
     Ok(open(&env, &recipient, &author, &scope)?)
 }
@@ -75,10 +116,12 @@ pub fn open_private_envelope(
     envelope: &[u8],
     author_pubkey: &[u8],
     scope: ReadScope,
+    server_version: u64,
 ) -> anyhow::Result<Zeroizing<Vec<u8>>> {
     let env = Envelope::from_bytes(envelope)?;
     let author = author_key(author_pubkey, &env)?;
     require_own_author(identity, author_pubkey)?;
+    require_labelled_revision(&env, server_version)?;
     Ok(open(&env, identity.encryption_secret(), &author, &scope)?)
 }
 
@@ -87,7 +130,10 @@ pub fn require_own_author(identity: &Identity, author_pubkey: &[u8]) -> anyhow::
     if identity.author_public().to_bytes().as_slice() == author_pubkey {
         return Ok(());
     }
-    anyhow::bail!("this private file was written by somebody else — refusing to restore it")
+    anyhow::bail!(
+        "this was written by somebody else — a blob in your own namespace must be yours, so it \
+         is refused rather than opened"
+    )
 }
 
 #[cfg(test)]

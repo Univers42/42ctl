@@ -114,8 +114,9 @@ pub(super) async fn put_one(
 
 /// Fetch and decrypt one revision, or `None` when the environment holds no such revision.
 ///
-/// The envelope must carry at least the revision asked for, so a server answering with an
-/// older one under that number is refused rather than restored.
+/// The envelope must carry at least the revision asked for, so an older one answered under
+/// that number is refused rather than restored — and the server's `version` label is checked
+/// against the revision inside the signed envelope, so it cannot relabel what it serves.
 pub(super) async fn fetch_one(
     session: &mut Session,
     slot: Slot<'_>,
@@ -124,7 +125,7 @@ pub(super) async fn fetch_one(
     let stored = session
         .get_env_secret(slot.owner, slot.epoch, slot.path, slot.rev)
         .await?;
-    let Some((envelope, author)) = stored else {
+    let Some((envelope, author, version)) = stored else {
         return Ok(None);
     };
     let expected = derive::secret_id(slot.owner, slot.path);
@@ -133,8 +134,12 @@ pub(super) async fn fetch_one(
         min_rev: slot.rev,
     };
     let plain = match key {
-        Key::Scope(secret) => decrypt::open_env_envelope(secret, &envelope, &author, scope)?,
-        Key::Me => decrypt::open_private_envelope(&session.identity, &envelope, &author, scope)?,
+        Key::Scope(secret) => {
+            decrypt::open_env_envelope_at_version(secret, &envelope, &author, scope, version)?
+        }
+        Key::Me => {
+            decrypt::open_private_envelope(&session.identity, &envelope, &author, scope, version)?
+        }
     };
     Ok(Some(plain))
 }

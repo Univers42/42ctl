@@ -18,10 +18,12 @@
 
 mod audit;
 mod gc;
+mod index_store;
 mod io;
 pub(crate) mod largeobj;
 mod manage;
 mod notes;
+mod pins;
 mod reconcile;
 mod secret;
 mod share;

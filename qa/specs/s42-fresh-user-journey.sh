@@ -133,9 +133,13 @@ assert_green "the rotated secret still reads the same, and the listing says v2" 
 		[ "$(lea vault ls --format {{.Version}} --filter Path=app/STRIPE_KEY 2>/dev/null)" = 2 ]'
 assert_green "the version before the rotation is still readable by number" \
 	-- bash -c '[ "$(lea vault get app/STRIPE_KEY --version 1 2>/dev/null)" = "$STRIPE" ]'
+# `db` is the RECORD view: the labelled secrets plus 42ctl's own rows, and since secrets moved
+# to opaque handles one of those rows is the sealed name index at `__42ctl/s/index`. The rows are
+# still shown by the names they were given — a record view that printed handles would name
+# nothing — so the expectation is the two labels and the index, not the two labels alone.
 assert_green "db reads the same records" \
 	-- bash -c '[ "$(lea db get app/DB_URL 2>/dev/null)" = "postgres://lea:s42@db/$N" ] &&
-		[ "$(lea db ls --format {{.Path}} 2>/dev/null | sort | tr "\n" " ")" = "app/DB_URL app/STRIPE_KEY " ]'
+		[ "$(lea db ls --format {{.Path}} 2>/dev/null | sort | tr "\n" " ")" = "__42ctl/s/index app/DB_URL app/STRIPE_KEY " ]'
 assert_green "a .env file is imported one secret per line" \
 	-- bash -c 'lea vault import /project/import.env >/dev/null 2>&1'
 assert_green "and export gives every line back" \
@@ -150,8 +154,14 @@ assert_green "removing a secret says so and it leaves the listing" \
 assert_green "removing it again is not an error, and says it was not there" \
 	-- bash -c 'lea vault rm app/DB_URL 2>/dev/null | grep -qx "app/DB_URL: not found"'
 assert_green "the server's stored bytes can be read back" -- qa_dump_server_db "$W/db.after-secrets"
+# The control used to be the secret's NAME, which was visible on the server and therefore
+# proved the scan read a populated store. That is exactly what the opaque handle removed, so the
+# control is now the handle prefix — and the name's absence becomes an assertion of its own
+# rather than the thing that made the first one possible.
 assert_zero_knowledge "her personal secret never reached the server in the clear" \
-	"$STRIPE" "app/STRIPE_KEY" "$W/db.after-secrets"
+	"$STRIPE" "__42ctl/s/" "$W/db.after-secrets"
+assert_zero_knowledge "and not even its name did" \
+	"app/STRIPE_KEY" "__42ctl/s/" "$W/db.after-secrets"
 
 # ── a project, its tree and its notes ────────────────────────────────────────
 cp -r "$(fixture_secrets_tree)/." "$W/laptop/"

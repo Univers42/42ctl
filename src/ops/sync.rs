@@ -411,6 +411,11 @@ impl Session {
 
     /// Fetch + decrypt one revision of `vault_path` (`0` ⇒ latest).
     ///
+    /// A named revision — a manifest entry's recorded `rev`, or a caller's explicit choice —
+    /// is passed as the read floor, so a server that answers it with an older blob is refused.
+    /// The response's `version` is also cross-checked against the envelope's signed revision
+    /// inside `decrypt::open_envelope`.
+    ///
     /// A missing blob surfaces as the gRPC `NotFound` status inside the error chain (see
     /// `is_not_found`) rather than as a second error type, because a `tonic::Status` is large
     /// enough that returning it by value trips `result_large_err` at every caller.
@@ -426,7 +431,7 @@ impl Session {
         });
         self.authorize(&mut request, "/vault.v1.Vault/Get")?;
         let resp = self.client.get(request).await?.into_inner();
-        decrypt::open_envelope(&self.identity, &resp, &expected, 0)
+        decrypt::open_envelope(&self.identity, &resp, &expected, version)
     }
 }
 
@@ -460,7 +465,7 @@ fn ensure_revisions_recorded(manifest: &Manifest, version: u64) -> anyhow::Resul
 }
 
 /// Whether `error` carries a gRPC `NotFound` status (the blob does not exist yet).
-fn is_not_found(error: &anyhow::Error) -> bool {
+pub(crate) fn is_not_found(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<tonic::Status>()
         .is_some_and(|status| status.code() == Code::NotFound)

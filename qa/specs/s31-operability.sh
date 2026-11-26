@@ -39,6 +39,13 @@ assert_green "a secret is stored that a restore must reproduce" \
 # succeeds, so the loss is discovered only when the data is needed.
 for f in qa42.db qa42.db-wal qa42.db-shm; do docker cp "$QA_SRV:/tmp/$f" "$W/full/$f" >/dev/null 2>&1; done
 docker cp "$QA_SRV:/tmp/qa42.db" "$W/dbonly/qa42.db" >/dev/null 2>&1
+# The name, not only the value. The drill below reads `canary/one` back, which proves the
+# bytes survived; this proves the row is not keyed by the name the user typed. Which of the
+# two files holds them depends on the checkpoint, so search both as one haystack — the
+# marker is the handle prefix the server legitimately stores.
+cat "$W/full/qa42.db" "$W/full/qa42.db-wal" >"$W/full/all.bin" 2>/dev/null
+assert_zero_knowledge "the secret's name never reached the server" "canary/one" \
+	"__42ctl/s/" "$W/full/all.bin"
 printf '# database file %s bytes, write-ahead log %s bytes\n' \
 	"$(stat -c %s "$W/full/qa42.db" 2>/dev/null)" "$(stat -c %s "$W/full/qa42.db-wal" 2>/dev/null)"
 
